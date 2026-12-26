@@ -316,7 +316,7 @@ function setPin() {
 }
 
 function lock() {
-  closeSheet(); closePad();
+  closeSheet(); closePad(); $('choose').hidden = true; picked = [];
   session++;
   key = null; rawKey = null; current = null; photos = [];
   thumbUrls.forEach(URL.revokeObjectURL); thumbUrls.clear();
@@ -447,10 +447,30 @@ async function makeThumb(file) {
 const limit = (promise, message) => Promise.race([promise,
   new Promise((_, reject) => setTimeout(() => reject(new Error(message)), 60000))]);
 
-async function backup(files) {
+const MAX_SIDE = 2560;
+// versi hemat: sisi terpanjang 2560 px, JPEG. Kalau tidak bisa atau tidak lebih kecil, pakai aslinya.
+async function shrink(file) {
+  if (file.type === 'image/gif') return null;
+  try {
+    const img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const scale = Math.min(1, MAX_SIDE / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, canvas.width, canvas.height);
+    img.close();
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.82));
+    return blob && blob.size < file.size ? blob : null;
+  } catch { return null; }
+}
+
+async function backup(files, compact) {
   busy = true; $('addBtn').disabled = true;
   const parent = current?.id || rootId;
-  const have = new Set(photos.map(p => p.meta.name + '|' + p.meta.size));
+  const have = new Set(photos.map(p => (p.meta.orig || p.meta.name) + '|' + p.meta.size));
   const k = key;
   let done = 0, skipped = 0, failed = 0, reason = '';
   const progress = (i, part) => {
@@ -465,10 +485,13 @@ async function backup(files) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const id = b64(random(12)).replace(/\W/g, '');
-        const full = await seal(k, new Uint8Array(await limit(file.arrayBuffer(), 'Foto tidak bisa dibaca.')));
+        const small = compact ? await limit(shrink(file), 'Foto tidak bisa dikecilkan.') : null;
+        const full = await seal(k, new Uint8Array(await limit((small || file).arrayBuffer(), 'Foto tidak bisa dibaca.')));
         const thumb = await seal(k, await limit(makeThumb(file), 'Foto tidak bisa diproses.'));
         const fileId = await upload({ name: 'f_' + id, parents: [parent] }, full, part => progress(i, part * 0.95));
-        const meta = { name: file.name, type: file.type, size: file.size, date: file.lastModified, fileId };
+        // size dan orig tetap milik file asli, supaya foto yang sama dikenali
+        const meta = { name: small ? file.name.replace(/\.\w+$/, '') + '.jpg' : file.name, orig: file.name,
+          type: small ? 'image/jpeg' : file.type, size: file.size, date: file.lastModified, fileId };
         const description = b64(await seal(k, enc.encode(JSON.stringify(meta))));
         await upload({ name: 't_' + id, parents: [parent], description }, thumb, () => {});
         have.add(file.name + '|' + file.size);
@@ -568,7 +591,22 @@ $('lockBtn').onclick = lock;
 $('pinBtn').onclick = () => safe(async () => setPin());
 $('albumBtn').onclick = () => safe(newAlbum);
 $('addBtn').onclick = () => $('picker').click();
-$('picker').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) safe(() => backup(f)); };
+let picked = [];
+$('picker').onchange = e => {
+  picked = [...e.target.files]; e.target.value = '';
+  if (!picked.length) return;
+  const mb = picked.reduce((n, f) => n + f.size, 0) / 1048576;
+  $('chooseTitle').textContent = `Upload ${picked.length} foto (${mb.toFixed(1)} MB)`;
+  $('choose').hidden = false;
+};
+const startUpload = compact => {
+  $('choose').hidden = true;
+  const files = picked; picked = [];
+  if (files.length && key) safe(() => backup(files, compact));
+};
+$('smallBtn').onclick = () => startUpload(true);
+$('origBtn').onclick = () => startUpload(false);
+$('chooseCancel').onclick = () => { $('choose').hidden = true; picked = []; };
 $('backBtn').onclick = $('closeBtn').onclick = () => history.back();
 window.onpopstate = () => {
   if (viewing) {
