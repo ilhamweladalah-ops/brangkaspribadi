@@ -4,10 +4,12 @@ import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.View;
 import android.webkit.*;
 import androidx.webkit.WebViewAssetLoader;
 import com.google.android.gms.auth.GoogleAuthUtil;
@@ -127,6 +129,18 @@ public class MainActivity extends Activity {
     }
 
     private class Bridge {
+        @JavascriptInterface
+        public void setBars(String theme) {
+            runOnUiThread(() -> {
+                boolean light = "light".equals(theme);
+                int color = Color.parseColor(light ? "#F5F5F7" : "glass".equals(theme) ? "#141233" : "#0E0F13");
+                getWindow().setStatusBarColor(color);
+                getWindow().setNavigationBarColor(color);
+                getWindow().getDecorView().setSystemUiVisibility(light
+                        ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
+            });
+        }
+
         @JavascriptInterface
         public void signIn(String staleToken) {
             new Thread(() -> {

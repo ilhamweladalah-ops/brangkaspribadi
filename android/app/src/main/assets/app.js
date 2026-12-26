@@ -19,6 +19,7 @@ let rawKey = null, key = null;          // kunci utama, hanya ada di memori
 let rootId = null, current = null;      // current = album yang dibuka, null = beranda
 let photos = [], viewing = null, busy = false, session = 0;
 const thumbUrls = new Map();
+let favOnly = false, query = '', dirty = false, watcher = null;
 
 /* ---------- kripto ---------- */
 const b64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
@@ -83,7 +84,7 @@ async function list(q) {
   let page = '';
   do {
     const p = new URLSearchParams({ q: q + ' and trashed=false', pageSize: '1000',
-      fields: 'nextPageToken,files(id,name,description,createdTime)', orderBy: 'createdTime desc' });
+      fields: 'nextPageToken,files(id,name,description,createdTime,parents)', orderBy: 'createdTime desc' });
     if (page) p.set('pageToken', page);
     const j = await (await call(API + '?' + p)).json();
     out.push(...j.files);
@@ -257,6 +258,7 @@ function lock() {
   session++;
   key = null; rawKey = null; current = null; photos = [];
   thumbUrls.forEach(URL.revokeObjectURL); thumbUrls.clear();
+  watcher?.disconnect(); query = ''; favOnly = false; $('search').value = ''; setChips();
   $('grid').replaceChildren(); $('albums').replaceChildren();
   closeViewer();
   start();
@@ -270,58 +272,90 @@ async function enter() {
 
 async function render() {
   const mine = ++session;
+  // mencari atau melihat favorit berlaku untuk semua album
+  const global = favOnly || !!query;
   const parent = current?.id || rootId;
-  $('title').textContent = current?.name || 'Brangkas';
-  $('backBtn').hidden = !current;
+  $('title').textContent = favOnly ? 'Favorit' : query ? 'Pencarian' : current?.name || 'Brangkas';
+  $('backBtn').hidden = !current || global;
   $('albumBtn').hidden = !!current;
+  document.querySelector('nav').hidden = global;
+  watcher?.disconnect();
   $('grid').replaceChildren(); $('albums').replaceChildren(); $('empty').hidden = true;
 
   const [folders, thumbs] = await Promise.all([
-    current ? [] : list(`mimeType='${FOLDER}' and '${parent}' in parents`),
-    list(`name contains 't_' and '${parent}' in parents`)
+    global || !current ? list(`mimeType='${FOLDER}' and '${rootId}' in parents`) : [],
+    list(`name contains 't_'` + (global ? '' : ` and '${parent}' in parents`))
   ]);
   if (mine !== session) return;
 
+  const albums = new Map();
   for (const f of folders) {
     const meta = await openJson(f.description).catch(() => null);
-    if (!meta || mine !== session) continue;
-    const btn = document.createElement('button');
-    btn.textContent = '📁 ' + meta.name;
-    btn.onclick = () => { current = { id: f.id, name: meta.name }; history.pushState({}, ''); safe(render); };
-    $('albums').append(btn);
+    if (meta) albums.set(f.id, meta.name);
   }
-
   const items = [];
   for (const f of thumbs) {
     const meta = await openJson(f.description).catch(() => null);
-    if (meta) items.push({ thumbId: f.id, ...meta });
+    if (!meta) continue;
+    const item = { thumbId: f.id, meta };
+    const date = new Date(meta.date).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+    item.text = `${meta.name} ${date} ${albums.get(f.parents?.[0]) || ''}`.toLowerCase();
+    items.push(item);
   }
   if (mine !== session) return;
-  photos = items;
+
+  for (const [id, name] of albums) {
+    if (favOnly || (current && !query) || !name.toLowerCase().includes(query)) continue;
+    const btn = document.createElement('button');
+    btn.textContent = '📁 ' + name;
+    btn.onclick = () => {
+      query = ''; $('search').value = '';
+      current = { id, name }; history.pushState({}, ''); safe(render);
+    };
+    $('albums').append(btn);
+  }
+
+  photos = items.filter(i => (!favOnly || i.meta.fav) && i.text.includes(query));
+  $('empty').textContent = favOnly ? 'Belum ada foto favorit.' : query ? 'Tidak ditemukan.' : 'Belum ada foto di sini.';
   $('empty').hidden = photos.length > 0 || $('albums').childElementCount > 0;
 
-  const queue = photos.map(p => {
-    const btn = document.createElement('button');
-    btn.setAttribute('aria-label', p.name);
-    btn.onclick = () => safe(() => view(p));
-    $('grid').append(btn);
-    return [p, btn];
-  });
-  // muat thumbnail 4 sekaligus
-  const worker = async () => {
-    while (queue.length && mine === session) {
+  // gambar kecil hanya diunduh saat mendekati layar, 4 sekaligus
+  const queue = [], wanted = new Map();
+  let running = 0;
+  const pump = () => {
+    while (running < 4 && queue.length && mine === session) {
       const [p, btn] = queue.shift();
-      try {
-        if (!thumbUrls.has(p.thumbId)) {
-          const data = await open(key, await download(p.thumbId));
-          if (mine !== session) return;
-          thumbUrls.set(p.thumbId, URL.createObjectURL(new Blob([data])));
-        }
-        btn.style.backgroundImage = `url("${thumbUrls.get(p.thumbId)}")`;
-      } catch { btn.textContent = '⚠'; }
+      running++;
+      (async () => {
+        try {
+          if (!thumbUrls.has(p.thumbId)) {
+            const data = await open(key, await download(p.thumbId));
+            if (mine !== session) return;
+            thumbUrls.set(p.thumbId, URL.createObjectURL(new Blob([data])));
+          }
+          btn.style.backgroundImage = `url("${thumbUrls.get(p.thumbId)}")`;
+        } catch { btn.textContent = '⚠'; }
+      })().finally(() => { running--; pump(); });
     }
   };
-  for (let i = 0; i < 4; i++) worker();
+  watcher = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      watcher.unobserve(e.target);
+      queue.push([wanted.get(e.target), e.target]);
+    }
+    pump();
+  }, { rootMargin: '400px' });
+
+  for (const p of photos) {
+    const btn = document.createElement('button');
+    btn.setAttribute('aria-label', p.meta.name);
+    btn.classList.toggle('fav', !!p.meta.fav);
+    btn.onclick = () => safe(() => view(p));
+    wanted.set(btn, p);
+    $('grid').append(btn);
+    watcher.observe(btn);
+  }
 }
 
 async function newAlbum() {
@@ -354,7 +388,7 @@ const limit = (promise, message) => Promise.race([promise,
 async function backup(files) {
   busy = true; $('addBtn').disabled = true;
   const parent = current?.id || rootId;
-  const have = new Set(photos.map(p => p.name + '|' + p.size));
+  const have = new Set(photos.map(p => p.meta.name + '|' + p.meta.size));
   const k = key;
   let done = 0, skipped = 0, failed = 0, reason = '';
   const progress = (i, part) => {
@@ -392,27 +426,28 @@ async function backup(files) {
 async function view(p) {
   const mine = session;
   closeViewer();
-  const shown = viewing = { ...p, url: null };
+  const shown = viewing = { ...p.meta, thumbId: p.thumbId, item: p, url: null };
+  setStar();
   // tampilkan gambar kecil yang buram dulu, sambil foto asli diunduh
   const thumb = thumbUrls.get(p.thumbId);
   if (thumb) $('full').src = thumb;
   $('full').classList.add('loading');
   $('caption').textContent = 'Memuat foto asli…';
-  $('downloadBtn').disabled = $('deleteBtn').disabled = true;
+  $('downloadBtn').disabled = $('deleteBtn').disabled = $('favBtn').disabled = true;
   $('viewer').hidden = false; $('toast').hidden = true;
   history.pushState({}, '');
   try {
-    const data = await open(key, await download(p.fileId));
+    const data = await open(key, await download(shown.fileId));
     if (mine !== session || viewing !== shown) return;   // sudah ditutup
-    shown.url = URL.createObjectURL(new Blob([data], { type: p.type }));
+    shown.url = URL.createObjectURL(new Blob([data], { type: shown.type }));
     const img = new Image();
     img.src = shown.url;
     await img.decode().catch(() => {});
     if (viewing !== shown) return;
     $('full').src = shown.url;
     $('full').classList.remove('loading');
-    $('caption').textContent = `${p.name} · ${new Date(p.date).toLocaleDateString('id-ID')}`;
-    $('downloadBtn').disabled = $('deleteBtn').disabled = false;
+    $('caption').textContent = `${shown.name} · ${new Date(shown.date).toLocaleDateString('id-ID')}`;
+    $('downloadBtn').disabled = $('deleteBtn').disabled = $('favBtn').disabled = false;
   } catch (e) {
     if (viewing !== shown) return;
     history.back();
@@ -423,6 +458,35 @@ function closeViewer() {
   $('viewer').hidden = true; $('full').removeAttribute('src');
   if (viewing?.url) URL.revokeObjectURL(viewing.url);
   viewing = null;
+}
+function setStar() {
+  const on = !!viewing?.item.meta.fav;
+  $('favBtn').textContent = on ? '★' : '☆';
+  $('favBtn').classList.toggle('on', on);
+}
+async function toggleFavorite() {
+  const { item, thumbId } = viewing;
+  const meta = { ...item.meta, fav: !item.meta.fav };
+  $('favBtn').disabled = true;
+  try {
+    await call(`${API}/${thumbId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: await sealJson(meta) }) });
+    item.meta = meta; dirty = true; setStar();
+    if (!viewing) { dirty = false; await render(); }
+  } finally { $('favBtn').disabled = false; }
+}
+
+/* ---------- tema & filter ---------- */
+const THEMES = { dark: 'Gelap', light: 'Terang', glass: 'Liquid Glass' };
+function setTheme(name) {
+  if (!THEMES[name]) name = 'dark';
+  document.documentElement.dataset.theme = name;
+  store.set('theme', name);
+  window.Android?.setBars?.(name);
+}
+function setChips() {
+  $('favChip').classList.toggle('on', favOnly);
+  $('allChip').classList.toggle('on', !favOnly);
 }
 
 /* ---------- umum ---------- */
@@ -441,7 +505,11 @@ $('addBtn').onclick = () => $('picker').click();
 $('picker').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) safe(() => backup(f)); };
 $('backBtn').onclick = $('closeBtn').onclick = () => history.back();
 window.onpopstate = () => {
-  if (viewing) return closeViewer();
+  if (viewing) {
+    closeViewer();
+    if (dirty) { dirty = false; safe(render); }
+    return;
+  }
   if (current && key) { current = null; safe(render); }
 };
 $('downloadBtn').onclick = () => {
@@ -460,6 +528,21 @@ $('deleteBtn').onclick = () => safe(async () => {
   history.back();
   await render();
 });
+
+$('favBtn').onclick = () => safe(toggleFavorite);
+$('themeBtn').onclick = () => {
+  const names = Object.keys(THEMES);
+  const next = names[(names.indexOf(document.documentElement.dataset.theme) + 1) % names.length];
+  setTheme(next); toast('Tema ' + THEMES[next]);
+};
+$('allChip').onclick = () => { favOnly = false; setChips(); safe(render); };
+$('favChip').onclick = () => { favOnly = true; setChips(); safe(render); };
+let typing;
+$('search').oninput = () => {
+  clearTimeout(typing);
+  typing = setTimeout(() => { query = $('search').value.trim().toLowerCase(); safe(render); }, 350);
+};
+setTheme(store.get('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
 
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
