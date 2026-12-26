@@ -100,28 +100,46 @@ async function createFolder(name, parent, description) {
   return (await res.json()).id;
 }
 
-async function upload(meta, bytes, onProgress) {
-  const start = await call(UPLOAD + '?uploadType=resumable', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta)
-  });
-  const url = start.headers.get('Location');
-  if (!onProgress) return (await (await call(url, { method: 'PUT', body: bytes })).json()).id;
+function send(method, url, type, body, onProgress) {
   // XHR dipakai karena fetch tidak bisa melaporkan kemajuan upload
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('PUT', url);
+    x.open(method, url);
     x.setRequestHeader('Authorization', 'Bearer ' + token);
+    if (type) x.setRequestHeader('Content-Type', type);
     // batalkan kalau 45 detik tidak ada kemajuan sama sekali
     let timer;
     const watch = () => { clearTimeout(timer); timer = setTimeout(() => x.abort(), 45000); };
-    x.upload.onprogress = e => { watch(); if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    x.onload = () => x.status < 300 ? resolve(JSON.parse(x.responseText).id) : reject(new Error('Upload gagal ' + x.status));
+    x.upload.onprogress = e => { watch(); if (e.lengthComputable) onProgress?.(e.loaded / e.total); };
+    x.onload = async () => {
+      if (x.status === 401) {   // token kedaluwarsa: percobaan ulang memakai token baru
+        const old = token; token = null;
+        if (old) await signIn(old).catch(() => {});
+      }
+      x.status < 300 ? resolve(JSON.parse(x.responseText).id) : reject(new Error('Upload gagal ' + x.status));
+    };
     x.onerror = () => reject(new Error('Koneksi terputus.'));
     x.onabort = () => reject(new Error('Upload macet.'));
     x.onloadend = () => clearTimeout(timer);
     watch();
-    x.send(bytes);
+    x.send(body);
   });
+}
+
+async function upload(meta, bytes, onProgress) {
+  if (bytes.length <= 5 * 1024 * 1024) {
+    if (!token) await signIn();
+    const mark = 'brangkas' + Date.now() + Math.random().toString(36).slice(2);
+    const body = new Blob([
+      `--${mark}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
+      `--${mark}\r\nContent-Type: application/octet-stream\r\n\r\n`, bytes, `\r\n--${mark}--`
+    ]);
+    return send('POST', UPLOAD + '?uploadType=multipart', 'multipart/related; boundary=' + mark, body, onProgress);
+  }
+  const start = await call(UPLOAD + '?uploadType=resumable', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta)
+  });
+  return send('PUT', start.headers.get('Location'), '', bytes, onProgress);
 }
 const download = async id => new Uint8Array(await (await call(`${API}/${id}?alt=media`)).arrayBuffer());
 const trash = id => call(`${API}/${id}`, {
@@ -473,15 +491,18 @@ async function backup(files, compact) {
   const have = new Set(photos.map(p => (p.meta.orig || p.meta.name) + '|' + p.meta.size));
   const k = key;
   let done = 0, skipped = 0, failed = 0, reason = '';
+  const parts = files.map(() => 0);
+  let finished = 0;
   const progress = (i, part) => {
-    const percent = Math.floor((i + part) / files.length * 100);
-    $('progressText').textContent = `Mengunggah ${Math.min(i + 1, files.length)} dari ${files.length} · ${percent}%`;
+    parts[i] = part;
+    const percent = Math.floor(parts.reduce((n, v) => n + v, 0) / files.length * 100);
+    $('progressText').textContent = `${finished} dari ${files.length} selesai · ${percent}%`;
     $('progressBar').value = percent;
   };
-  $('toast').hidden = true; $('progress').hidden = false;
-  for (const [i, file] of files.entries()) {
-    progress(i, 0);
-    if (have.has(file.name + '|' + file.size)) { skipped++; continue; }
+  const one = async (file, i) => {
+    const tag = file.name + '|' + file.size;
+    if (have.has(tag)) { skipped++; return; }
+    have.add(tag);
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const id = b64(random(12)).replace(/\W/g, '');
@@ -494,15 +515,24 @@ async function backup(files, compact) {
           type: small ? 'image/jpeg' : file.type, size: file.size, date: file.lastModified, fileId };
         const description = b64(await seal(k, enc.encode(JSON.stringify(meta))));
         await upload({ name: 't_' + id, parents: [parent], description }, thumb, () => {});
-        have.add(file.name + '|' + file.size);
         done++;
         break;
       } catch (e) {
         console.error(e);
-        if (attempt === 2) { failed++; reason = e.message; }
+        if (attempt === 2) { failed++; reason = e.message; have.delete(tag); }
       }
     }
-  }
+  };
+  $('toast').hidden = true; $('progress').hidden = false;
+  progress(0, 0);
+  let next = 0;
+  await Promise.all(Array.from({ length: 3 }, async () => {
+    while (next < files.length && key) {
+      const i = next++;
+      await one(files[i], i);
+      finished++; progress(i, 1);
+    }
+  }));
   busy = false; $('addBtn').disabled = false; $('progress').hidden = true;
   toast(`${done} tersimpan` + (skipped ? `, ${skipped} sudah ada` : '') + (failed ? `, ${failed} gagal: ${reason}` : ''));
   if (key) await render();
