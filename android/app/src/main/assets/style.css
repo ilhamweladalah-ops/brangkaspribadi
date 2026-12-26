@@ -39,17 +39,15 @@ nav{position:fixed;left:14px;right:14px;bottom:calc(12px + env(safe-area-inset-b
 nav button{flex:1;border-radius:19px;padding:11px}
 #progress{position:fixed;left:14px;right:14px;bottom:calc(92px + env(safe-area-inset-bottom));border-radius:18px;padding:12px;text-align:center;font-size:14px}
 progress{width:100%;height:8px;margin-top:8px;accent-color:var(--accent)}
-#viewer{position:fixed;inset:0;background:#000;color:#fff;z-index:2;display:flex;flex-direction:column}
+#viewer{position:fixed;inset:0;background:var(--bg);color:var(--text);z-index:2;display:flex;flex-direction:column}
 #frame{flex:1;min-height:0;overflow:hidden}
 #full{width:100%;height:100%;object-fit:contain;transition:filter .3s}
 #full.loading{filter:blur(18px)}
 #full:not([src]){visibility:hidden}
-#caption{text-align:center;color:#99a;font-size:13px;padding:6px 12px}
+#caption{text-align:center;color:var(--dim);font-size:13px;padding:6px 12px}
 .bar{display:flex;gap:8px;padding:10px 12px calc(12px + env(safe-area-inset-bottom))}
 .bar button{flex:1;padding:14px 8px}
-#viewer .secondary{background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.18)}
 #viewer #favBtn{flex:0 0 58px;font-size:20px}
-#viewer #favBtn.on{color:#ffd257}
 #toast{position:fixed;left:14px;right:14px;bottom:100px;border-radius:18px;padding:13px;text-align:center;z-index:3}
 #search{padding:9px 14px;font-size:15px;border-radius:12px}
 #favChip{font-size:17px}
@@ -74,3 +72,6 @@ progress{width:100%;height:8px;margin-top:8px;accent-color:var(--accent)}
 #keys{display:grid;grid-template-columns:repeat(3,76px);gap:14px 22px}
 #keys button{width:76px;height:76px;padding:0;border-radius:50%;background:var(--surface);color:var(--text);border-color:var(--line);font-size:28px;font-weight:400}
 #keys button.plain{background:none;border-color:transparent;font-size:22px}
+#viewer #favBtn.on{color:#e8a100}
+[data-theme=glass] #viewer #favBtn.on{color:#ffd257}
+[data-theme=glass] #viewer{background:radial-gradient(circle at 12% 8%,#ff6ea8 0,transparent 38%),radial-gradient(circle at 92% 30%,#3fd2ff 0,transparent 42%),radial-gradient(circle at 25% 85%,#8b5cff 0,transparent 48%),var(--bg)}

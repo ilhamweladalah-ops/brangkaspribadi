@@ -218,7 +218,8 @@ function pinPad({ title, length, onDone, alt, altLabel }) {
   $('pad').hidden = false;
   drawDots();
 }
-function closePad() { $('pad').hidden = true; padState = null; }
+let padTimer;
+function closePad() { clearTimeout(padTimer); $('pad').hidden = true; padState = null; }
 function drawDots() {
   const { value, length } = padState;
   $('dots').replaceChildren(...Array.from({ length: length || Math.max(6, value.length) }, (_, i) => {
@@ -234,27 +235,31 @@ function padError(message) {
   $('dots').classList.remove('shake'); void $('dots').offsetWidth; $('dots').classList.add('shake');
   navigator.vibrate?.(80);
 }
-async function pressKey(k) {
+function pressKey(k) {
   const state = padState;
   if (!state || state.busy) return;
-  const max = state.length || 12;
+  clearTimeout(padTimer);
   if (k === '⌫') state.value = state.value.slice(0, -1);
-  else if (k !== '✓' && state.value.length < max) state.value += k;
+  else if (state.value.length < (state.length || 12)) state.value += k;
   drawDots();
-  // PIN lama yang panjangnya tidak tercatat dikirim dengan tombol ✓
-  const ready = state.length ? state.value.length === state.length : k === '✓' && state.value.length >= 6;
-  if (!ready) return;
+  if (state.value.length < (state.length || 6)) return;
+  // PIN lama yang panjangnya tidak tercatat diperiksa setelah jeda mengetik
+  if (state.length) submitPin(state);
+  else padTimer = setTimeout(() => submitPin(state), 1200);
+}
+async function submitPin(state) {
+  if (padState !== state) return;
   state.busy = true; $('padMsg').textContent = 'Memeriksa…';
   try { await state.onDone(state.value); }
   catch (e) { padError(e.message); }
   state.busy = false;
 }
-['1','2','3','4','5','6','7','8','9','✓','0','⌫'].forEach(k => {
+['1','2','3','4','5','6','7','8','9','','0','⌫'].forEach(k => {
   const btn = document.createElement('button');
   btn.textContent = k;
-  if (k === '✓' || k === '⌫') btn.className = 'plain';
-  if (k === '✓') btn.id = 'okKey';
-  btn.onclick = () => pressKey(k);
+  if (k === '' || k === '⌫') btn.className = 'plain';
+  if (k === '') btn.style.visibility = 'hidden';
+  else btn.onclick = () => pressKey(k);
   $('keys').append(btn);
 });
 
@@ -262,7 +267,6 @@ function askPin() {
   const saved = store.get('pin');
   gate({ text: '', button: '', submit: () => {} });
   $('gate').hidden = true;
-  $('okKey').style.visibility = saved.len ? 'hidden' : 'visible';
   pinPad({
     title: 'Masukkan PIN', length: saved.len, altLabel: 'Pakai kata sandi', alt: askGoogle,
     onDone: async pin => {
@@ -298,7 +302,6 @@ function setPin() {
     if (confirm('Hapus PIN di HP ini?')) { store.del('pin'); toast('PIN dihapus.'); }
     return;
   }
-  $('okKey').style.visibility = 'hidden';
   const step = first => pinPad({
     title: first ? 'Ulangi PIN' : 'Buat PIN 6 angka', length: 6, altLabel: 'Batal',
     onDone: async pin => {
