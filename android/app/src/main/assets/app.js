@@ -445,16 +445,17 @@ async function newAlbum() {
   await render();
 }
 
-async function makeThumb(file) {
+// foto cukup dibuka sekali, dipakai untuk gambar kecil dan versi hemat
+const decode = file => createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
+
+async function makeThumb(img) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 320;
   const g = canvas.getContext('2d');
-  try {
-    const img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  if (img) {
     const s = Math.min(img.width, img.height);
     g.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 320, 320);
-    img.close();
-  } catch {   // format yang tidak bisa dibaca (mis. HEIC): pakai gambar pengganti
+  } else {   // format yang tidak bisa dibaca (mis. HEIC): pakai gambar pengganti
     g.fillStyle = '#2a2e39'; g.fillRect(0, 0, 320, 320);
     g.fillStyle = '#aab'; g.font = '40px sans-serif'; g.textAlign = 'center'; g.fillText('FOTO', 160, 174);
   }
@@ -466,11 +467,11 @@ const limit = (promise, message) => Promise.race([promise,
   new Promise((_, reject) => setTimeout(() => reject(new Error(message)), 60000))]);
 
 const MAX_SIDE = 2560;
+const SMALL_ENOUGH = 1024 * 1024;   // di bawah 1 MB tidak perlu dikecilkan
 // versi hemat: sisi terpanjang 2560 px, JPEG. Kalau tidak bisa atau tidak lebih kecil, pakai aslinya.
-async function shrink(file) {
-  if (file.type === 'image/gif') return null;
+async function shrink(img, file) {
+  if (!img || file.type === 'image/gif' || file.size < SMALL_ENOUGH) return null;
   try {
-    const img = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const scale = Math.min(1, MAX_SIDE / Math.max(img.width, img.height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(img.width * scale);
@@ -479,7 +480,6 @@ async function shrink(file) {
     g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
     g.imageSmoothingQuality = 'high';
     g.drawImage(img, 0, 0, canvas.width, canvas.height);
-    img.close();
     const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.82));
     return blob && blob.size < file.size ? blob : null;
   } catch { return null; }
@@ -506,9 +506,11 @@ async function backup(files, compact) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const id = b64(random(12)).replace(/\W/g, '');
-        const small = compact ? await limit(shrink(file), 'Foto tidak bisa dikecilkan.') : null;
+        const img = await limit(decode(file), 'Foto tidak bisa diproses.');
+        const small = compact ? await limit(shrink(img, file), 'Foto tidak bisa dikecilkan.') : null;
         const full = await seal(k, new Uint8Array(await limit((small || file).arrayBuffer(), 'Foto tidak bisa dibaca.')));
-        const thumb = await seal(k, await limit(makeThumb(file), 'Foto tidak bisa diproses.'));
+        const thumb = await seal(k, await limit(makeThumb(img), 'Foto tidak bisa diproses.'));
+        img?.close();
         const fileId = await upload({ name: 'f_' + id, parents: [parent] }, full, part => progress(i, part * 0.95));
         // size dan orig tetap milik file asli, supaya foto yang sama dikenali
         const meta = { name: small ? file.name.replace(/\.\w+$/, '') + '.jpg' : file.name, orig: file.name,
