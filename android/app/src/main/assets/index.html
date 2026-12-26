@@ -27,15 +27,10 @@
     <div class="row">
       <button id="backBtn" class="round" hidden aria-label="Kembali"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
       <h2 id="title">Brangkas</h2>
-      <button id="themeBtn" class="round" aria-label="Ganti tema"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path class="fill" d="M12 4a8 8 0 010 16z"/></svg></button>
-      <button id="pinBtn" class="round text">PIN</button>
-      <button id="lockBtn" class="round" aria-label="Kunci"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 018 0v3"/></svg></button>
+      <button id="favChip" class="round" aria-label="Favorit">★</button>
+      <button id="settingsBtn" class="round" aria-label="Pengaturan"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 00-.1-1.200l2-1.500-2-3.400-2.300 1a7 7 0 00-2.100-1.200L14.200 3h-4l-.4 2.500a7 7 0 00-2.100 1.200l-2.300-1-2 3.400 2 1.500a7 7 0 000 2.400l-2 1.500 2 3.400 2.300-1a7 7 0 002.100 1.200l.4 2.500h4l.4-2.500a7 7 0 002.100-1.200l2.300 1 2-3.400-2-1.500a7 7 0 00.1-1.200z"/></svg></button>
     </div>
-    <input id="search" type="search" placeholder="Cari nama, bulan, atau album" enterkeyhint="search">
-    <div class="chips">
-      <button id="allChip" class="chip on">Semua</button>
-      <button id="favChip" class="chip">★ Favorit</button>
-    </div>
+    <input id="search" type="search" placeholder="Cari foto atau album" enterkeyhint="search">
   </header>
   <div id="albums"></div>
   <div id="grid"></div>
@@ -60,6 +55,30 @@
     <button id="downloadBtn">Unduh</button>
     <button id="deleteBtn" class="danger">Hapus</button>
   </div>
+</div>
+
+<div id="sheet" hidden>
+  <div class="panel">
+    <h3>Pengaturan</h3>
+    <p class="label">Tampilan</p>
+    <div class="themes">
+      <button data-set="dark" class="secondary">Gelap</button>
+      <button data-set="light" class="secondary">Terang</button>
+      <button data-set="glass" class="secondary">Liquid Glass</button>
+    </div>
+    <p class="label">Keamanan</p>
+    <button id="pinBtn" class="secondary item">Buat PIN</button>
+    <button id="lockBtn" class="secondary item">Kunci sekarang</button>
+    <button id="sheetClose" class="link">Tutup</button>
+  </div>
+</div>
+
+<div id="pad" hidden>
+  <p id="padTitle"></p>
+  <div id="dots"></div>
+  <p id="padMsg"></p>
+  <div id="keys"></div>
+  <button id="padAlt" class="link"></button>
 </div>
 
 <div id="toast" class="glass" hidden></div>

@@ -209,52 +209,111 @@ function askPassword(vault) {
   });
 }
 
+/* ---------- papan PIN seperti kunci layar HP ---------- */
+let padState = null;
+function pinPad({ title, length, onDone, alt, altLabel }) {
+  padState = { value: '', length, onDone, busy: false };
+  $('padTitle').textContent = title; $('padMsg').textContent = '';
+  $('padAlt').textContent = altLabel; $('padAlt').onclick = () => { closePad(); alt?.(); };
+  $('pad').hidden = false;
+  drawDots();
+}
+function closePad() { $('pad').hidden = true; padState = null; }
+function drawDots() {
+  const { value, length } = padState;
+  $('dots').replaceChildren(...Array.from({ length: length || Math.max(6, value.length) }, (_, i) => {
+    const dot = document.createElement('i');
+    dot.classList.toggle('full', i < value.length);
+    return dot;
+  }));
+}
+function padError(message) {
+  if (!padState) return;
+  padState.value = ''; drawDots();
+  $('padMsg').textContent = message;
+  $('dots').classList.remove('shake'); void $('dots').offsetWidth; $('dots').classList.add('shake');
+  navigator.vibrate?.(80);
+}
+async function pressKey(k) {
+  const state = padState;
+  if (!state || state.busy) return;
+  const max = state.length || 12;
+  if (k === '⌫') state.value = state.value.slice(0, -1);
+  else if (k !== '✓' && state.value.length < max) state.value += k;
+  drawDots();
+  // PIN lama yang panjangnya tidak tercatat dikirim dengan tombol ✓
+  const ready = state.length ? state.value.length === state.length : k === '✓' && state.value.length >= 6;
+  if (!ready) return;
+  state.busy = true; $('padMsg').textContent = 'Memeriksa…';
+  try { await state.onDone(state.value); }
+  catch (e) { padError(e.message); }
+  state.busy = false;
+}
+['1','2','3','4','5','6','7','8','9','✓','0','⌫'].forEach(k => {
+  const btn = document.createElement('button');
+  btn.textContent = k;
+  if (k === '✓' || k === '⌫') btn.className = 'plain';
+  if (k === '✓') btn.id = 'okKey';
+  btn.onclick = () => pressKey(k);
+  $('keys').append(btn);
+});
+
 function askPin() {
-  gate({
-    text: 'Masukkan PIN.',
-    inputs: [{ type: 'password', placeholder: 'PIN', numeric: true }],
-    button: 'Buka',
-    submit: async pin => {
+  const saved = store.get('pin');
+  gate({ text: '', button: '', submit: () => {} });
+  $('gate').hidden = true;
+  $('okKey').style.visibility = saved.len ? 'hidden' : 'visible';
+  pinPad({
+    title: 'Masukkan PIN', length: saved.len, altLabel: 'Pakai kata sandi', alt: askGoogle,
+    onDone: async pin => {
       const p = store.get('pin');
       let raw;
       try { raw = await open(await derive(pin, unb64(p.salt)), unb64(p.data)); }
       catch {
         p.fail = (p.fail || 0) + 1;
         if (p.fail >= MAX_PIN_TRY) {
-          store.del('pin'); askGoogle();
-          throw new Error('PIN dihapus. Masuk pakai kata sandi.');
+          store.del('pin'); closePad(); askGoogle();
+          return toast('PIN dihapus. Masuk pakai kata sandi.');
         }
         store.set('pin', p);
         throw new Error(`PIN salah. Sisa ${MAX_PIN_TRY - p.fail} kali.`);
       }
-      p.fail = 0; store.set('pin', p);
+      p.fail = 0; p.len = pin.length; store.set('pin', p);
       await signIn();
       const vault = await loadVault();
+      closePad();
       if (!vault || vault.salt !== p.vault) {   // akun/brangkas berbeda
         store.del('pin');
         return vault ? askPassword(vault) : askNewPassword();
       }
       await useRawKey(raw);
       await enter();
-    },
-    alt: { label: 'Pakai kata sandi', action: askGoogle }
+    }
   });
 }
 
-async function setPin() {
+function setPin() {
+  closeSheet();
   if (store.get('pin')) {
     if (confirm('Hapus PIN di HP ini?')) { store.del('pin'); toast('PIN dihapus.'); }
     return;
   }
-  const pin = prompt('PIN baru (6 angka atau lebih):');
-  if (pin === null) return;
-  if (!/^\d{6,}$/.test(pin)) return toast('PIN harus minimal 6 angka.');
-  const vault = await loadVault(), salt = random(16);
-  store.set('pin', { salt: b64(salt), data: b64(await seal(await derive(pin, salt), rawKey)), vault: vault.salt, fail: 0 });
-  toast('PIN aktif.');
+  $('okKey').style.visibility = 'hidden';
+  const step = first => pinPad({
+    title: first ? 'Ulangi PIN' : 'Buat PIN 6 angka', length: 6, altLabel: 'Batal',
+    onDone: async pin => {
+      if (!first) return step(pin);
+      if (pin !== first) { step(); return padError('PIN tidak sama, ulangi.'); }
+      const vault = await loadVault(), salt = random(16);
+      store.set('pin', { salt: b64(salt), data: b64(await seal(await derive(pin, salt), rawKey)), vault: vault.salt, len: 6, fail: 0 });
+      closePad(); toast('PIN aktif.');
+    }
+  });
+  step();
 }
 
 function lock() {
+  closeSheet(); closePad();
   session++;
   key = null; rawKey = null; current = null; photos = [];
   thumbUrls.forEach(URL.revokeObjectURL); thumbUrls.clear();
@@ -484,10 +543,14 @@ function setTheme(name) {
   store.set('theme', name);
   window.Android?.setBars?.(name);
 }
-function setChips() {
-  $('favChip').classList.toggle('on', favOnly);
-  $('allChip').classList.toggle('on', !favOnly);
+function setChips() { $('favChip').classList.toggle('on', favOnly); }
+function openSheet() {
+  $('pinBtn').textContent = store.get('pin') ? 'Hapus PIN' : 'Buat PIN';
+  for (const b of document.querySelectorAll('[data-set]'))
+    b.classList.toggle('on', b.dataset.set === document.documentElement.dataset.theme);
+  $('sheet').hidden = false;
 }
+function closeSheet() { $('sheet').hidden = true; }
 
 /* ---------- umum ---------- */
 let toastTimer;
@@ -499,7 +562,7 @@ function toast(msg, stay) {
 const safe = async fn => { try { await fn(); } catch (e) { console.error(e); toast(e.message); } };
 
 $('lockBtn').onclick = lock;
-$('pinBtn').onclick = () => safe(setPin);
+$('pinBtn').onclick = () => safe(async () => setPin());
 $('albumBtn').onclick = () => safe(newAlbum);
 $('addBtn').onclick = () => $('picker').click();
 $('picker').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) safe(() => backup(f)); };
@@ -530,13 +593,12 @@ $('deleteBtn').onclick = () => safe(async () => {
 });
 
 $('favBtn').onclick = () => safe(toggleFavorite);
-$('themeBtn').onclick = () => {
-  const names = Object.keys(THEMES);
-  const next = names[(names.indexOf(document.documentElement.dataset.theme) + 1) % names.length];
-  setTheme(next); toast('Tema ' + THEMES[next]);
-};
-$('allChip').onclick = () => { favOnly = false; setChips(); safe(render); };
-$('favChip').onclick = () => { favOnly = true; setChips(); safe(render); };
+$('settingsBtn').onclick = openSheet;
+$('sheetClose').onclick = closeSheet;
+$('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
+for (const b of document.querySelectorAll('[data-set]'))
+  b.onclick = () => { setTheme(b.dataset.set); openSheet(); };
+$('favChip').onclick = () => { favOnly = !favOnly; setChips(); safe(render); };
 let typing;
 $('search').oninput = () => {
   clearTimeout(typing);
