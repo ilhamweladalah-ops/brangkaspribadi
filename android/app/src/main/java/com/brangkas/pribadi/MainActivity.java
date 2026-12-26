@@ -1,9 +1,12 @@
 package com.brangkas.pribadi;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -26,6 +29,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILES = 1, REQ_AUTH = 2;
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
+    private volatile boolean uploading;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -35,6 +39,8 @@ public class MainActivity extends Activity {
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
+        // jangan turunkan prioritas halaman saat aplikasi tidak terlihat, supaya upload terus jalan
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         web.addJavascriptInterface(new Bridge(), "Android");
 
         WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
@@ -69,7 +75,14 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (web.canGoBack()) web.goBack();
+        else if (uploading) moveTaskToBack(true); // jangan hentikan upload
         else super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopService(new Intent(this, UploadService.class));
+        super.onDestroy();
     }
 
     private void sendToken(String token, String error) {
@@ -129,6 +142,30 @@ public class MainActivity extends Activity {
     }
 
     private class Bridge {
+        @JavascriptInterface
+        public void uploadStart(int total) {
+            uploading = true;
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
+                }
+                startForegroundService(new Intent(MainActivity.this, UploadService.class));
+            });
+        }
+
+        @JavascriptInterface
+        public void uploadProgress(int done, int total) {
+            UploadService.update(MainActivity.this, done, total);
+        }
+
+        @JavascriptInterface
+        public void uploadEnd(String result) {
+            uploading = false;
+            runOnUiThread(() -> startService(new Intent(MainActivity.this, UploadService.class)
+                    .setAction(UploadService.STOP).putExtra("result", result)));
+        }
+
         @JavascriptInterface
         public void setBars(String theme) {
             runOnUiThread(() -> {

@@ -19,6 +19,8 @@ let rawKey = null, key = null;          // kunci utama, hanya ada di memori
 let rootId = null, current = null;      // current = album yang dibuka, null = beranda
 let photos = [], viewing = null, busy = false, session = 0;
 const thumbUrls = new Map();
+let picking = false;
+const selected = new Map();   // foto -> tombolnya
 let favOnly = false, query = '', dirty = false, watcher = null;
 
 /* ---------- kripto ---------- */
@@ -358,7 +360,8 @@ async function render() {
   $('title').textContent = favOnly ? 'Favorit' : query ? 'Pencarian' : current?.name || 'Brangkas';
   $('backBtn').hidden = !current || global;
   $('albumBtn').hidden = !!current;
-  document.querySelector('nav').hidden = global;
+  $('mainNav').hidden = global;
+  endSelect();
   watcher?.disconnect();
   $('grid').replaceChildren(); $('albums').replaceChildren(); $('empty').hidden = true;
 
@@ -431,7 +434,8 @@ async function render() {
     const btn = document.createElement('button');
     btn.setAttribute('aria-label', p.meta.name);
     btn.classList.toggle('fav', !!p.meta.fav);
-    btn.onclick = () => safe(() => view(p));
+    btn.onclick = () => picking ? togglePick(p, btn) : safe(() => view(p));
+    btn.oncontextmenu = e => { e.preventDefault(); if (!picking) startSelect(); togglePick(p, btn); };
     wanted.set(btn, p);
     $('grid').append(btn);
     watcher.observe(btn);
@@ -527,14 +531,17 @@ async function backup(files, compact) {
   };
   $('toast').hidden = true; $('progress').hidden = false;
   progress(0, 0);
+  window.Android?.uploadStart?.(files.length);
   let next = 0;
   await Promise.all(Array.from({ length: 3 }, async () => {
     while (next < files.length && key) {
       const i = next++;
       await one(files[i], i);
       finished++; progress(i, 1);
+      window.Android?.uploadProgress?.(finished, files.length);
     }
   }));
+  window.Android?.uploadEnd?.(`${done} tersimpan` + (failed ? `, ${failed} gagal` : ''));
   busy = false; $('addBtn').disabled = false; $('progress').hidden = true;
   toast(`${done} tersimpan` + (skipped ? `, ${skipped} sudah ada` : '') + (failed ? `, ${failed} gagal: ${reason}` : ''));
   if (key) await render();
@@ -549,6 +556,7 @@ async function view(p) {
   const thumb = thumbUrls.get(p.thumbId);
   if (thumb) $('full').src = thumb;
   $('full').classList.add('loading');
+  resetZoom(); $('enhanceBtn').classList.remove('on'); $('enhanceBtn').disabled = true;
   $('caption').textContent = 'Memuat foto asli…';
   $('downloadBtn').disabled = $('deleteBtn').disabled = $('favBtn').disabled = true;
   $('viewer').hidden = false; $('toast').hidden = true;
@@ -564,7 +572,7 @@ async function view(p) {
     $('full').src = shown.url;
     $('full').classList.remove('loading');
     $('caption').textContent = `${shown.name} · ${new Date(shown.date).toLocaleDateString('id-ID')}`;
-    $('downloadBtn').disabled = $('deleteBtn').disabled = $('favBtn').disabled = false;
+    $('downloadBtn').disabled = $('deleteBtn').disabled = $('favBtn').disabled = $('enhanceBtn').disabled = false;
   } catch (e) {
     if (viewing !== shown) return;
     history.back();
@@ -574,6 +582,8 @@ async function view(p) {
 function closeViewer() {
   $('viewer').hidden = true; $('full').removeAttribute('src');
   if (viewing?.url) URL.revokeObjectURL(viewing.url);
+  if (viewing?.enhancedUrl) URL.revokeObjectURL(viewing.enhancedUrl);
+  resetZoom();
   viewing = null;
 }
 function setStar() {
@@ -591,6 +601,156 @@ async function toggleFavorite() {
     item.meta = meta; dirty = true; setStar();
     if (!viewing) { dirty = false; await render(); }
   } finally { $('favBtn').disabled = false; }
+}
+
+/* ---------- pilih banyak ---------- */
+function startSelect() {
+  if (!photos.length) return toast('Tidak ada foto untuk dipilih.');
+  picking = true;
+  $('selectBar').hidden = false; $('mainNav').hidden = true;
+  history.pushState({}, '');
+  updateSelect();
+}
+function endSelect() {
+  if (!picking) return;
+  picking = false; $('selectBar').hidden = true;
+  $('mainNav').hidden = favOnly || !!query;
+  selected.forEach(btn => btn.classList.remove('picked'));
+  selected.clear();
+  $('title').textContent = favOnly ? 'Favorit' : query ? 'Pencarian' : current?.name || 'Brangkas';
+}
+function updateSelect() {
+  $('title').textContent = `${selected.size} dipilih`;
+  $('deleteSelected').disabled = !selected.size;
+}
+function togglePick(p, btn) {
+  if (selected.delete(p)) btn.classList.remove('picked');
+  else { selected.set(p, btn); btn.classList.add('picked'); }
+  updateSelect();
+}
+function selectAll() {
+  const buttons = $('grid').children;
+  photos.forEach((p, i) => { selected.set(p, buttons[i]); buttons[i].classList.add('picked'); });
+  updateSelect();
+}
+async function deleteSelected() {
+  const items = [...selected.keys()];
+  if (!items.length || !confirm(`Hapus ${items.length} foto? (masuk Sampah Google Drive)`)) return;
+  history.back();
+  let done = 0, failed = 0, next = 0;
+  await Promise.all(Array.from({ length: 3 }, async () => {
+    while (next < items.length && key) {
+      const p = items[next++];
+      try { await trash(p.thumbId); await trash(p.meta.fileId); done++; }
+      catch (e) { console.error(e); failed++; }
+      toast(`Menghapus ${done + failed} dari ${items.length}…`, true);
+    }
+  }));
+  toast(`${done} foto dihapus` + (failed ? `, ${failed} gagal` : ''));
+  if (key) await render();
+}
+
+/* ---------- zoom ---------- */
+const zoom = { scale: 1, x: 0, y: 0, points: new Map(), lastTap: 0, moved: false };
+function applyZoom() {
+  const f = $('frame');
+  const maxX = (zoom.scale - 1) * f.clientWidth / 2, maxY = (zoom.scale - 1) * f.clientHeight / 2;
+  zoom.x = Math.max(-maxX, Math.min(maxX, zoom.x));
+  zoom.y = Math.max(-maxY, Math.min(maxY, zoom.y));
+  $('full').style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
+}
+function resetZoom() { zoom.scale = 1; zoom.x = zoom.y = 0; zoom.points.clear(); $('full').style.transform = ''; }
+// perbesar di sekitar titik (cx, cy), diukur dari tengah bingkai
+function zoomAt(scale, cx, cy) {
+  const next = Math.max(1, Math.min(6, scale)), ratio = next / zoom.scale;
+  zoom.x = cx - (cx - zoom.x) * ratio;
+  zoom.y = cy - (cy - zoom.y) * ratio;
+  zoom.scale = next;
+}
+const fromCenter = e => {
+  const r = $('frame').getBoundingClientRect();
+  return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 };
+};
+$('frame').onpointerdown = e => {
+  try { $('frame').setPointerCapture(e.pointerId); } catch {}
+  zoom.points.set(e.pointerId, fromCenter(e));
+  zoom.moved = zoom.points.size > 1;
+};
+$('frame').onpointermove = e => {
+  const old = zoom.points.get(e.pointerId);
+  if (!old) return;
+  const now = fromCenter(e);
+  if (Math.hypot(now.x - old.x, now.y - old.y) > 3) zoom.moved = true;
+  const other = [...zoom.points].find(([id]) => id !== e.pointerId)?.[1];
+  if (other) {   // cubit dua jari
+    const before = Math.hypot(old.x - other.x, old.y - other.y);
+    const after = Math.hypot(now.x - other.x, now.y - other.y);
+    if (before > 0) zoomAt(zoom.scale * after / before, (now.x + other.x) / 2, (now.y + other.y) / 2);
+  } else {
+    zoom.x += now.x - old.x; zoom.y += now.y - old.y;
+  }
+  zoom.points.set(e.pointerId, now);
+  applyZoom();
+};
+$('frame').onpointercancel = e => zoom.points.delete(e.pointerId);
+$('frame').onpointerup = e => {
+  zoom.points.delete(e.pointerId);
+  if (zoom.moved) return;
+  const t = Date.now(), p = fromCenter(e);
+  if (t - zoom.lastTap < 300) {   // ketuk dua kali
+    zoomAt(zoom.scale > 1 ? 1 : 2.5, p.x, p.y); applyZoom(); zoom.lastTap = 0;
+  } else zoom.lastTap = t;
+};
+
+/* ---------- jernihkan ---------- */
+async function enhance(url) {
+  const img = await createImageBitmap(await (await fetch(url)).blob(), { imageOrientation: 'from-image' });
+  const scale = Math.min(1, 3000 / Math.max(img.width, img.height));
+  const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, w, h); img.close();
+  const image = g.getImageData(0, 0, w, h), d = image.data;
+  // 1) rentangkan kontras: buang 0,5% paling gelap dan paling terang
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < d.length; i += 4) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
+  const cut = w * h * 0.005;
+  let low = 0, high = 255;
+  for (let n = 0; low < 255 && (n += hist[low]) < cut; low++);
+  for (let n = 0; high > 0 && (n += hist[high]) < cut; high--);
+  if (high - low > 30) {
+    const table = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) table[v] = (v - low) * 255 / (high - low);
+    for (let i = 0; i < d.length; i += 4) { d[i] = table[d[i]]; d[i + 1] = table[d[i + 1]]; d[i + 2] = table[d[i + 2]]; }
+  }
+  // 2) pertajam
+  const src = d.slice(), row = w * 4, amount = 0.6;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * row + x * 4;
+      for (let k = i; k < i + 3; k++)
+        d[k] = src[k] + amount * (4 * src[k] - src[k - 4] - src[k + 4] - src[k - row] - src[k + row]) / 2;
+    }
+  }
+  g.putImageData(image, 0, 0);
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.92));
+  return URL.createObjectURL(blob);
+}
+async function toggleEnhance() {
+  const shown = viewing;
+  if (!shown?.url) return;
+  if (shown.enhanced) shown.enhanced = false;
+  else {
+    $('enhanceBtn').disabled = true; toast('Menjernihkan…', true);
+    try {
+      const url = shown.enhancedUrl || await enhance(shown.url);
+      if (viewing !== shown) return URL.revokeObjectURL(url);
+      shown.enhancedUrl = url; shown.enhanced = true; $('toast').hidden = true;
+    } finally { $('enhanceBtn').disabled = false; }
+  }
+  $('full').src = shown.enhanced ? shown.enhancedUrl : shown.url;
+  $('enhanceBtn').classList.toggle('on', shown.enhanced);
 }
 
 /* ---------- tema & filter ---------- */
@@ -641,6 +801,7 @@ $('origBtn').onclick = () => startUpload(false);
 $('chooseCancel').onclick = () => { $('choose').hidden = true; picked = []; };
 $('backBtn').onclick = $('closeBtn').onclick = () => history.back();
 window.onpopstate = () => {
+  if (picking) return endSelect();
   if (viewing) {
     closeViewer();
     if (dirty) { dirty = false; safe(render); }
@@ -650,7 +811,10 @@ window.onpopstate = () => {
 };
 $('downloadBtn').onclick = () => {
   safe(async () => {
-    const { name, type, url } = viewing;
+    let { name, type, url } = viewing;
+    if (viewing.enhanced) {
+      url = viewing.enhancedUrl; type = 'image/jpeg'; name = name.replace(/\.\w+$/, '') + '-jernih.jpg';
+    }
     const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
     let bin = '';
     for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
@@ -666,6 +830,11 @@ $('deleteBtn').onclick = () => safe(async () => {
 });
 
 $('favBtn').onclick = () => safe(toggleFavorite);
+$('enhanceBtn').onclick = () => safe(toggleEnhance);
+$('selectBtn').onclick = () => picking ? history.back() : startSelect();
+$('cancelSelect').onclick = () => history.back();
+$('selectAll').onclick = selectAll;
+$('deleteSelected').onclick = () => safe(deleteSelected);
 $('settingsBtn').onclick = openSheet;
 $('sheetClose').onclick = closeSheet;
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };

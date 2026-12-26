@@ -76,3 +76,12 @@ progress{width:100%;height:8px;margin-top:8px;accent-color:var(--accent)}
 [data-theme=glass] #viewer #favBtn.on{color:#ffd257}
 [data-theme=glass] #viewer{background:radial-gradient(circle at 12% 8%,#ff6ea8 0,transparent 38%),radial-gradient(circle at 92% 30%,#3fd2ff 0,transparent 42%),radial-gradient(circle at 25% 85%,#8b5cff 0,transparent 48%),var(--bg)}
 .item small{display:block;margin-top:4px;font:400 12px system-ui;opacity:.75}
+.bar button{font-size:14px}
+.bar .narrow{flex:0 0 50px}
+#viewer #favBtn{flex:0 0 50px}
+#frame{touch-action:none}
+#full{transform-origin:center}
+#enhanceBtn.on{background:var(--accent);color:var(--on-accent)}
+#grid button.picked{outline:3px solid var(--accent);outline-offset:-3px;filter:brightness(.7)}
+#grid button.picked::before{content:'✓';position:absolute;left:6px;top:4px;width:22px;height:22px;border-radius:50%;background:#fff;color:#111;font:700 14px/22px system-ui}
+#grid button{-webkit-user-select:none;user-select:none}
