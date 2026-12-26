@@ -1,0 +1,415 @@
+'use strict';
+const API = 'https://www.googleapis.com/drive/v3/files';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
+const FOLDER = 'application/vnd.google-apps.folder';
+const ITER = 310000;
+const MAX_PIN_TRY = 5;
+const LOCK_AFTER = 2 * 60 * 1000;
+
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} }
+};
+
+let token = null;
+let rawKey = null, key = null;          // kunci utama, hanya ada di memori
+let rootId = null, current = null;      // current = album yang dibuka, null = beranda
+let photos = [], viewing = null, busy = false, session = 0;
+const thumbUrls = new Map();
+
+/* ---------- kripto ---------- */
+const b64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const random = n => crypto.getRandomValues(new Uint8Array(n));
+
+async function derive(secret, salt) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function seal(k, data) {
+  const iv = random(12);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, data));
+  const out = new Uint8Array(12 + ct.length);
+  out.set(iv); out.set(ct, 12);
+  return out;
+}
+const open = async (k, u8) => new Uint8Array(
+  await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8.subarray(0, 12) }, k, u8.subarray(12)));
+const sealJson = async obj => b64(await seal(key, enc.encode(JSON.stringify(obj))));
+const openJson = async str => JSON.parse(dec.decode(await open(key, unb64(str))));
+async function useRawKey(raw) {
+  rawKey = raw;
+  key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+/* ---------- Google (login lewat Android) ---------- */
+let pendingLogin = null;
+function signIn(stale = '') {
+  pendingLogin ||= new Promise((resolve, reject) => {
+    window.onToken = (t, error) => {
+      pendingLogin = null;
+      if (!t) return reject(new Error('Login Google gagal: ' + error));
+      token = t; resolve();
+    };
+    Android.signIn(stale);
+  });
+  return pendingLogin;
+}
+
+async function call(url, opt = {}, retry = true) {
+  if (!token) await signIn();
+  const used = token;
+  const res = await fetch(url, { ...opt, headers: { ...opt.headers, Authorization: 'Bearer ' + used } });
+  if (res.status === 401 && retry) {
+    if (token === used) { token = null; await signIn(used); }
+    return call(url, opt, false);
+  }
+  if (!res.ok) throw new Error('Google Drive error ' + res.status);
+  return res;
+}
+
+async function list(q) {
+  const out = [];
+  let page = '';
+  do {
+    const p = new URLSearchParams({ q: q + ' and trashed=false', pageSize: '1000',
+      fields: 'nextPageToken,files(id,name,description,createdTime)', orderBy: 'createdTime desc' });
+    if (page) p.set('pageToken', page);
+    const j = await (await call(API + '?' + p)).json();
+    out.push(...j.files);
+    page = j.nextPageToken;
+  } while (page);
+  return out;
+}
+
+async function createFolder(name, parent, description) {
+  const body = { name, mimeType: FOLDER, description };
+  if (parent) body.parents = [parent];
+  const res = await call(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return (await res.json()).id;
+}
+
+async function upload(meta, bytes) {
+  const start = await call(UPLOAD + '?uploadType=resumable', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta)
+  });
+  const res = await call(start.headers.get('Location'), { method: 'PUT', body: bytes });
+  return (await res.json()).id;
+}
+const download = async id => new Uint8Array(await (await call(`${API}/${id}?alt=media`)).arrayBuffer());
+const trash = id => call(`${API}/${id}`, {
+  method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}'
+});
+
+async function loadVault() {
+  const roots = await list(`name='BrangkasPribadi' and mimeType='${FOLDER}'`);
+  // pakai folder tertua, supaya konsisten antar perangkat
+  rootId = roots.length ? roots[roots.length - 1].id : await createFolder('BrangkasPribadi');
+  const found = await list(`name='vault.json' and '${rootId}' in parents`);
+  if (!found.length) return null;
+  return JSON.parse(dec.decode(await download(found[found.length - 1].id)));
+}
+
+/* ---------- layar masuk ---------- */
+function gate({ text, inputs = [], button, submit, alt }) {
+  $('app').hidden = true; $('viewer').hidden = true; $('gate').hidden = false;
+  $('gateText').textContent = text;
+  ['in1', 'in2'].forEach((id, i) => {
+    const el = $(id), c = inputs[i];
+    el.hidden = !c; el.value = ''; el.required = !!c;
+    if (!c) return;
+    el.type = c.type; el.placeholder = c.placeholder;
+    el.inputMode = c.numeric ? 'numeric' : 'text';
+  });
+  $('gateBtn').textContent = button;
+  $('gateForm').onsubmit = async ev => {
+    ev.preventDefault();
+    $('gateBtn').disabled = true;
+    try { await submit($('in1').value.trim(), $('in2').value.trim()); }
+    catch (e) { toast(e.message); }
+    $('gateBtn').disabled = false;
+  };
+  $('gateAlt').hidden = !alt;
+  if (alt) { $('gateAlt').textContent = alt.label; $('gateAlt').onclick = alt.action; }
+}
+
+function start() {
+  if (store.get('pin')) return askPin();
+  askGoogle();
+}
+
+function askGoogle() {
+  gate({
+    text: 'Foto dienkripsi di HP ini, lalu disimpan di Google Drive kamu.',
+    button: 'Masuk dengan Google',
+    submit: async () => {
+      await signIn();
+      const vault = await loadVault();
+      vault ? askPassword(vault) : askNewPassword();
+    }
+  });
+}
+
+function askNewPassword() {
+  gate({
+    text: 'Buat kata sandi brangkas (minimal 8 karakter). Kalau lupa, foto TIDAK bisa dipulihkan.',
+    inputs: [{ type: 'password', placeholder: 'Kata sandi' }, { type: 'password', placeholder: 'Ulangi kata sandi' }],
+    button: 'Buat brangkas',
+    submit: async (a, b) => {
+      if (a.length < 8) throw new Error('Minimal 8 karakter.');
+      if (a !== b) throw new Error('Kata sandi tidak sama.');
+      const raw = random(32), salt = random(16);
+      const vault = { v: 1, salt: b64(salt), key: b64(await seal(await derive(a, salt), raw)) };
+      await upload({ name: 'vault.json', parents: [rootId] }, enc.encode(JSON.stringify(vault)));
+      await useRawKey(raw);
+      await enter();
+    }
+  });
+}
+
+function askPassword(vault) {
+  gate({
+    text: 'Masukkan kata sandi brangkas.',
+    inputs: [{ type: 'password', placeholder: 'Kata sandi' }],
+    button: 'Buka',
+    submit: async pw => {
+      let raw;
+      try { raw = await open(await derive(pw, unb64(vault.salt)), unb64(vault.key)); }
+      catch { throw new Error('Kata sandi salah.'); }
+      await useRawKey(raw);
+      await enter();
+    }
+  });
+}
+
+function askPin() {
+  gate({
+    text: 'Masukkan PIN.',
+    inputs: [{ type: 'password', placeholder: 'PIN', numeric: true }],
+    button: 'Buka',
+    submit: async pin => {
+      const p = store.get('pin');
+      let raw;
+      try { raw = await open(await derive(pin, unb64(p.salt)), unb64(p.data)); }
+      catch {
+        p.fail = (p.fail || 0) + 1;
+        if (p.fail >= MAX_PIN_TRY) {
+          store.del('pin'); askGoogle();
+          throw new Error('PIN dihapus. Masuk pakai kata sandi.');
+        }
+        store.set('pin', p);
+        throw new Error(`PIN salah. Sisa ${MAX_PIN_TRY - p.fail} kali.`);
+      }
+      p.fail = 0; store.set('pin', p);
+      await signIn();
+      const vault = await loadVault();
+      if (!vault || vault.salt !== p.vault) {   // akun/brangkas berbeda
+        store.del('pin');
+        return vault ? askPassword(vault) : askNewPassword();
+      }
+      await useRawKey(raw);
+      await enter();
+    },
+    alt: { label: 'Pakai kata sandi', action: askGoogle }
+  });
+}
+
+async function setPin() {
+  if (store.get('pin')) {
+    if (confirm('Hapus PIN di HP ini?')) { store.del('pin'); toast('PIN dihapus.'); }
+    return;
+  }
+  const pin = prompt('PIN baru (6 angka atau lebih):');
+  if (pin === null) return;
+  if (!/^\d{6,}$/.test(pin)) return toast('PIN harus minimal 6 angka.');
+  const vault = await loadVault(), salt = random(16);
+  store.set('pin', { salt: b64(salt), data: b64(await seal(await derive(pin, salt), rawKey)), vault: vault.salt, fail: 0 });
+  toast('PIN aktif.');
+}
+
+function lock() {
+  session++;
+  key = null; rawKey = null; current = null; photos = [];
+  thumbUrls.forEach(URL.revokeObjectURL); thumbUrls.clear();
+  $('grid').replaceChildren(); $('albums').replaceChildren();
+  closeViewer();
+  start();
+}
+
+/* ---------- galeri ---------- */
+async function enter() {
+  $('gate').hidden = true; $('app').hidden = false;
+  await render();
+}
+
+async function render() {
+  const mine = ++session;
+  const parent = current?.id || rootId;
+  $('title').textContent = current?.name || 'Brangkas';
+  $('backBtn').hidden = !current;
+  $('albumBtn').hidden = !!current;
+  $('grid').replaceChildren(); $('albums').replaceChildren(); $('empty').hidden = true;
+
+  const [folders, thumbs] = await Promise.all([
+    current ? [] : list(`mimeType='${FOLDER}' and '${parent}' in parents`),
+    list(`name contains 't_' and '${parent}' in parents`)
+  ]);
+  if (mine !== session) return;
+
+  for (const f of folders) {
+    const meta = await openJson(f.description).catch(() => null);
+    if (!meta || mine !== session) continue;
+    const btn = document.createElement('button');
+    btn.textContent = '📁 ' + meta.name;
+    btn.onclick = () => { current = { id: f.id, name: meta.name }; history.pushState({}, ''); safe(render); };
+    $('albums').append(btn);
+  }
+
+  const items = [];
+  for (const f of thumbs) {
+    const meta = await openJson(f.description).catch(() => null);
+    if (meta) items.push({ thumbId: f.id, ...meta });
+  }
+  if (mine !== session) return;
+  photos = items;
+  $('empty').hidden = photos.length > 0 || $('albums').childElementCount > 0;
+
+  const queue = photos.map(p => {
+    const btn = document.createElement('button');
+    btn.setAttribute('aria-label', p.name);
+    btn.onclick = () => safe(() => view(p));
+    $('grid').append(btn);
+    return [p, btn];
+  });
+  // muat thumbnail 4 sekaligus
+  const worker = async () => {
+    while (queue.length && mine === session) {
+      const [p, btn] = queue.shift();
+      try {
+        if (!thumbUrls.has(p.thumbId)) {
+          const data = await open(key, await download(p.thumbId));
+          if (mine !== session) return;
+          thumbUrls.set(p.thumbId, URL.createObjectURL(new Blob([data])));
+        }
+        btn.style.backgroundImage = `url("${thumbUrls.get(p.thumbId)}")`;
+      } catch { btn.textContent = '⚠'; }
+    }
+  };
+  for (let i = 0; i < 4; i++) worker();
+}
+
+async function newAlbum() {
+  const name = prompt('Nama album:')?.trim();
+  if (!name) return;
+  await createFolder('a_' + b64(random(9)).replace(/\W/g, ''), rootId, await sealJson({ name }));
+  await render();
+}
+
+async function makeThumb(file) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 320;
+  const g = canvas.getContext('2d');
+  try {
+    const img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const s = Math.min(img.width, img.height);
+    g.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 320, 320);
+    img.close();
+  } catch {   // format yang tidak bisa dibaca (mis. HEIC): pakai gambar pengganti
+    g.fillStyle = '#2a2e39'; g.fillRect(0, 0, 320, 320);
+    g.fillStyle = '#aab'; g.font = '40px sans-serif'; g.textAlign = 'center'; g.fillText('FOTO', 160, 174);
+  }
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.75));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function backup(files) {
+  busy = true; $('addBtn').disabled = true;
+  const parent = current?.id || rootId;
+  const have = new Set(photos.map(p => p.name + '|' + p.size));
+  const k = key;
+  let done = 0, skipped = 0, failed = 0;
+  for (const [i, file] of files.entries()) {
+    toast(`Mengunggah ${i + 1} dari ${files.length}…`, true);
+    if (have.has(file.name + '|' + file.size)) { skipped++; continue; }
+    try {
+      const id = b64(random(12)).replace(/\W/g, '');
+      const full = await seal(k, new Uint8Array(await file.arrayBuffer()));
+      const thumb = await seal(k, await makeThumb(file));
+      const fileId = await upload({ name: 'f_' + id, parents: [parent] }, full);
+      const meta = { name: file.name, type: file.type, size: file.size, date: file.lastModified, fileId };
+      const description = b64(await seal(k, enc.encode(JSON.stringify(meta))));
+      await upload({ name: 't_' + id, parents: [parent], description }, thumb);
+      have.add(file.name + '|' + file.size);
+      done++;
+    } catch (e) { console.error(e); failed++; }
+  }
+  busy = false; $('addBtn').disabled = false;
+  toast(`${done} tersimpan` + (skipped ? `, ${skipped} sudah ada` : '') + (failed ? `, ${failed} gagal` : ''));
+  if (key) await render();
+}
+
+async function view(p) {
+  toast('Membuka…', true);
+  const mine = session;
+  const data = await open(key, await download(p.fileId));
+  if (mine !== session) return;
+  closeViewer();
+  viewing = { ...p, url: URL.createObjectURL(new Blob([data], { type: p.type })) };
+  $('full').src = viewing.url;
+  $('caption').textContent = `${p.name} · ${new Date(p.date).toLocaleDateString('id-ID')}`;
+  $('viewer').hidden = false; $('toast').hidden = true;
+  history.pushState({}, '');
+}
+function closeViewer() {
+  $('viewer').hidden = true; $('full').removeAttribute('src');
+  if (viewing) URL.revokeObjectURL(viewing.url);
+  viewing = null;
+}
+
+/* ---------- umum ---------- */
+let toastTimer;
+function toast(msg, stay) {
+  clearTimeout(toastTimer);
+  $('toast').textContent = msg; $('toast').hidden = false;
+  if (!stay) toastTimer = setTimeout(() => $('toast').hidden = true, 3500);
+}
+const safe = async fn => { try { await fn(); } catch (e) { console.error(e); toast(e.message); } };
+
+$('lockBtn').onclick = lock;
+$('pinBtn').onclick = () => safe(setPin);
+$('albumBtn').onclick = () => safe(newAlbum);
+$('addBtn').onclick = () => $('picker').click();
+$('picker').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) safe(() => backup(f)); };
+$('backBtn').onclick = $('closeBtn').onclick = () => history.back();
+window.onpopstate = () => {
+  if (viewing) return closeViewer();
+  if (current && key) { current = null; safe(render); }
+};
+$('downloadBtn').onclick = () => {
+  safe(async () => {
+    const { name, type, url } = viewing;
+    const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    toast(Android.save(name, type || 'image/jpeg', btoa(bin)) ? 'Tersimpan di Pictures/Brangkas.' : 'Gagal menyimpan.');
+  });
+};
+$('deleteBtn').onclick = () => safe(async () => {
+  if (!confirm('Hapus foto ini? (masuk Sampah Google Drive)')) return;
+  const p = viewing;
+  await trash(p.thumbId); await trash(p.fileId);
+  history.back();
+  await render();
+});
+
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (key && !busy && Date.now() - hiddenAt > LOCK_AFTER) lock();
+});
+
+start();

@@ -1,0 +1,36 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.brangkas.pribadi'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.brangkas.pribadi'
+        minSdk 29
+        targetSdk 34
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+        versionName '1.0'
+    }
+
+    // Kunci tetap dari GitHub Secrets; tanpa itu dipakai kunci debug sementara.
+    def ks = System.getenv('KEYSTORE_FILE')
+    if (ks) {
+        signingConfigs {
+            debug {
+                storeFile file(ks)
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias 'brangkas'
+                keyPassword System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'com.google.android.gms:play-services-auth:21.3.0'
+}

@@ -1,0 +1,29 @@
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{background:#12141a;color:#eee;font:16px system-ui,sans-serif;min-height:100vh}
+button{background:#d9a441;color:#161208;border:0;border-radius:12px;padding:13px 18px;font:600 15px system-ui;cursor:pointer}
+button:disabled{opacity:.5}
+.secondary{background:#2a2e39;color:#eee}
+.danger{background:#b3413b;color:#fff}
+.small{padding:8px 12px;font-size:13px;background:#2a2e39;color:#eee}
+.icon{background:none;color:#eee;font-size:30px;padding:0 10px 0 0}
+.link{background:none;color:#d9a441}
+input{width:100%;background:#1d2029;color:#eee;border:1px solid #333846;border-radius:12px;padding:14px;font-size:16px}
+#gate{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:28px;text-align:center}
+#gate p{color:#aab;max-width:340px;line-height:1.5}
+#gateForm{width:100%;max-width:340px;display:flex;flex-direction:column;gap:10px}
+header{position:sticky;top:0;background:#12141a;display:flex;align-items:center;gap:8px;padding:calc(12px + env(safe-area-inset-top)) 14px 12px;z-index:1}
+header h2{flex:1;font-size:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#albums{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 10px 10px}
+#albums:empty{display:none}
+#albums button{background:#1d2029;color:#eee;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#grid{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding-bottom:100px}
+#grid button{aspect-ratio:1;padding:0;border-radius:0;background:#1d2029 center/cover no-repeat;color:#667}
+#empty{text-align:center;color:#778;padding:40px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:#12141acc}
+nav button,.bar button{flex:1}
+#viewer{position:fixed;inset:0;background:#000;z-index:2;display:flex;flex-direction:column}
+#full{flex:1;min-height:0;object-fit:contain;width:100%}
+#caption{text-align:center;color:#889;font-size:13px;padding:6px 12px}
+.bar{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+#toast{position:fixed;left:14px;right:14px;bottom:90px;background:#2a2e39;border-radius:12px;padding:12px;text-align:center;z-index:3}
