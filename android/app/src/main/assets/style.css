@@ -23,7 +23,12 @@ header h2{flex:1;font-size:19px;white-space:nowrap;overflow:hidden;text-overflow
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:#12141acc}
 nav button,.bar button{flex:1}
 #viewer{position:fixed;inset:0;background:#000;z-index:2;display:flex;flex-direction:column}
-#full{flex:1;min-height:0;object-fit:contain;width:100%}
+#frame{flex:1;min-height:0;overflow:hidden}
+#full{width:100%;height:100%;object-fit:contain;transition:filter .3s}
+#full.loading{filter:blur(18px)}
+#full:not([src]){visibility:hidden}
+#progress{position:fixed;left:14px;right:14px;bottom:calc(84px + env(safe-area-inset-bottom));background:#2a2e39;border-radius:12px;padding:12px;text-align:center;font-size:14px}
+#progress progress{width:100%;height:8px;margin-top:8px;accent-color:#d9a441}
 #caption{text-align:center;color:#889;font-size:13px;padding:6px 12px}
 .bar{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
 #toast{position:fixed;left:14px;right:14px;bottom:90px;background:#2a2e39;border-radius:12px;padding:12px;text-align:center;z-index:3}

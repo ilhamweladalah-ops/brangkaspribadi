@@ -32,6 +32,10 @@
   <div id="albums"></div>
   <div id="grid"></div>
   <p id="empty" hidden>Belum ada foto di sini.</p>
+  <div id="progress" hidden>
+    <p id="progressText"></p>
+    <progress id="progressBar" max="100" value="0"></progress>
+  </div>
   <nav>
     <button id="albumBtn" class="secondary">+ Album</button>
     <button id="addBtn">+ Foto</button>
@@ -40,7 +44,7 @@
 </main>
 
 <div id="viewer" hidden>
-  <img id="full" alt="">
+  <div id="frame"><img id="full" alt=""></div>
   <p id="caption"></p>
   <div class="bar">
     <button id="closeBtn" class="secondary">Tutup</button>

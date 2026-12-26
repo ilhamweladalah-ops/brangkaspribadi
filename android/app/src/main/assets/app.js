@@ -93,12 +93,22 @@ async function createFolder(name, parent, description) {
   return (await res.json()).id;
 }
 
-async function upload(meta, bytes) {
+async function upload(meta, bytes, onProgress) {
   const start = await call(UPLOAD + '?uploadType=resumable', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta)
   });
-  const res = await call(start.headers.get('Location'), { method: 'PUT', body: bytes });
-  return (await res.json()).id;
+  const url = start.headers.get('Location');
+  if (!onProgress) return (await (await call(url, { method: 'PUT', body: bytes })).json()).id;
+  // XHR dipakai karena fetch tidak bisa melaporkan kemajuan upload
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', url);
+    x.setRequestHeader('Authorization', 'Bearer ' + token);
+    x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    x.onload = () => x.status < 300 ? resolve(JSON.parse(x.responseText).id) : reject(new Error('Upload gagal ' + x.status));
+    x.onerror = () => reject(new Error('Koneksi terputus.'));
+    x.send(bytes);
+  });
 }
 const download = async id => new Uint8Array(await (await call(`${API}/${id}?alt=media`)).arrayBuffer());
 const trash = id => call(`${API}/${id}`, {
@@ -332,14 +342,20 @@ async function backup(files) {
   const have = new Set(photos.map(p => p.name + '|' + p.size));
   const k = key;
   let done = 0, skipped = 0, failed = 0;
+  const progress = (i, part) => {
+    const percent = Math.floor((i + part) / files.length * 100);
+    $('progressText').textContent = `Mengunggah ${Math.min(i + 1, files.length)} dari ${files.length} · ${percent}%`;
+    $('progressBar').value = percent;
+  };
+  $('toast').hidden = true; $('progress').hidden = false;
   for (const [i, file] of files.entries()) {
-    toast(`Mengunggah ${i + 1} dari ${files.length}…`, true);
+    progress(i, 0);
     if (have.has(file.name + '|' + file.size)) { skipped++; continue; }
     try {
       const id = b64(random(12)).replace(/\W/g, '');
       const full = await seal(k, new Uint8Array(await file.arrayBuffer()));
       const thumb = await seal(k, await makeThumb(file));
-      const fileId = await upload({ name: 'f_' + id, parents: [parent] }, full);
+      const fileId = await upload({ name: 'f_' + id, parents: [parent] }, full, part => progress(i, part * 0.95));
       const meta = { name: file.name, type: file.type, size: file.size, date: file.lastModified, fileId };
       const description = b64(await seal(k, enc.encode(JSON.stringify(meta))));
       await upload({ name: 't_' + id, parents: [parent], description }, thumb);
@@ -347,26 +363,44 @@ async function backup(files) {
       done++;
     } catch (e) { console.error(e); failed++; }
   }
-  busy = false; $('addBtn').disabled = false;
+  busy = false; $('addBtn').disabled = false; $('progress').hidden = true;
   toast(`${done} tersimpan` + (skipped ? `, ${skipped} sudah ada` : '') + (failed ? `, ${failed} gagal` : ''));
   if (key) await render();
 }
 
 async function view(p) {
-  toast('Membuka…', true);
   const mine = session;
-  const data = await open(key, await download(p.fileId));
-  if (mine !== session) return;
   closeViewer();
-  viewing = { ...p, url: URL.createObjectURL(new Blob([data], { type: p.type })) };
-  $('full').src = viewing.url;
-  $('caption').textContent = `${p.name} · ${new Date(p.date).toLocaleDateString('id-ID')}`;
+  const shown = viewing = { ...p, url: null };
+  // tampilkan gambar kecil yang buram dulu, sambil foto asli diunduh
+  const thumb = thumbUrls.get(p.thumbId);
+  if (thumb) $('full').src = thumb;
+  $('full').classList.add('loading');
+  $('caption').textContent = 'Memuat foto asli…';
+  $('downloadBtn').disabled = $('deleteBtn').disabled = true;
   $('viewer').hidden = false; $('toast').hidden = true;
   history.pushState({}, '');
+  try {
+    const data = await open(key, await download(p.fileId));
+    if (mine !== session || viewing !== shown) return;   // sudah ditutup
+    shown.url = URL.createObjectURL(new Blob([data], { type: p.type }));
+    const img = new Image();
+    img.src = shown.url;
+    await img.decode().catch(() => {});
+    if (viewing !== shown) return;
+    $('full').src = shown.url;
+    $('full').classList.remove('loading');
+    $('caption').textContent = `${p.name} · ${new Date(p.date).toLocaleDateString('id-ID')}`;
+    $('downloadBtn').disabled = $('deleteBtn').disabled = false;
+  } catch (e) {
+    if (viewing !== shown) return;
+    history.back();
+    throw e;
+  }
 }
 function closeViewer() {
   $('viewer').hidden = true; $('full').removeAttribute('src');
-  if (viewing) URL.revokeObjectURL(viewing.url);
+  if (viewing?.url) URL.revokeObjectURL(viewing.url);
   viewing = null;
 }
 
