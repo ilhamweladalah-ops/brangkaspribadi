@@ -63,7 +63,13 @@ function signIn(stale = '') {
 async function call(url, opt = {}, retry = true) {
   if (!token) await signIn();
   const used = token;
-  const res = await fetch(url, { ...opt, headers: { ...opt.headers, Authorization: 'Bearer ' + used } });
+  let res;
+  try {
+    res = await fetch(url, { ...opt, signal: AbortSignal.timeout(180000),
+      headers: { ...opt.headers, Authorization: 'Bearer ' + used } });
+  } catch (e) {
+    throw new Error(e.name === 'TimeoutError' ? 'Internet terlalu lambat atau terputus.' : 'Tidak bisa terhubung ke Google Drive.');
+  }
   if (res.status === 401 && retry) {
     if (token === used) { token = null; await signIn(used); }
     return call(url, opt, false);
@@ -104,9 +110,15 @@ async function upload(meta, bytes, onProgress) {
     const x = new XMLHttpRequest();
     x.open('PUT', url);
     x.setRequestHeader('Authorization', 'Bearer ' + token);
-    x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    // batalkan kalau 45 detik tidak ada kemajuan sama sekali
+    let timer;
+    const watch = () => { clearTimeout(timer); timer = setTimeout(() => x.abort(), 45000); };
+    x.upload.onprogress = e => { watch(); if (e.lengthComputable) onProgress(e.loaded / e.total); };
     x.onload = () => x.status < 300 ? resolve(JSON.parse(x.responseText).id) : reject(new Error('Upload gagal ' + x.status));
     x.onerror = () => reject(new Error('Koneksi terputus.'));
+    x.onabort = () => reject(new Error('Upload macet.'));
+    x.onloadend = () => clearTimeout(timer);
+    watch();
     x.send(bytes);
   });
 }
@@ -336,12 +348,15 @@ async function makeThumb(file) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+const limit = (promise, message) => Promise.race([promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error(message)), 60000))]);
+
 async function backup(files) {
   busy = true; $('addBtn').disabled = true;
   const parent = current?.id || rootId;
   const have = new Set(photos.map(p => p.name + '|' + p.size));
   const k = key;
-  let done = 0, skipped = 0, failed = 0;
+  let done = 0, skipped = 0, failed = 0, reason = '';
   const progress = (i, part) => {
     const percent = Math.floor((i + part) / files.length * 100);
     $('progressText').textContent = `Mengunggah ${Math.min(i + 1, files.length)} dari ${files.length} · ${percent}%`;
@@ -351,20 +366,26 @@ async function backup(files) {
   for (const [i, file] of files.entries()) {
     progress(i, 0);
     if (have.has(file.name + '|' + file.size)) { skipped++; continue; }
-    try {
-      const id = b64(random(12)).replace(/\W/g, '');
-      const full = await seal(k, new Uint8Array(await file.arrayBuffer()));
-      const thumb = await seal(k, await makeThumb(file));
-      const fileId = await upload({ name: 'f_' + id, parents: [parent] }, full, part => progress(i, part * 0.95));
-      const meta = { name: file.name, type: file.type, size: file.size, date: file.lastModified, fileId };
-      const description = b64(await seal(k, enc.encode(JSON.stringify(meta))));
-      await upload({ name: 't_' + id, parents: [parent], description }, thumb);
-      have.add(file.name + '|' + file.size);
-      done++;
-    } catch (e) { console.error(e); failed++; }
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const id = b64(random(12)).replace(/\W/g, '');
+        const full = await seal(k, new Uint8Array(await limit(file.arrayBuffer(), 'Foto tidak bisa dibaca.')));
+        const thumb = await seal(k, await limit(makeThumb(file), 'Foto tidak bisa diproses.'));
+        const fileId = await upload({ name: 'f_' + id, parents: [parent] }, full, part => progress(i, part * 0.95));
+        const meta = { name: file.name, type: file.type, size: file.size, date: file.lastModified, fileId };
+        const description = b64(await seal(k, enc.encode(JSON.stringify(meta))));
+        await upload({ name: 't_' + id, parents: [parent], description }, thumb, () => {});
+        have.add(file.name + '|' + file.size);
+        done++;
+        break;
+      } catch (e) {
+        console.error(e);
+        if (attempt === 2) { failed++; reason = e.message; }
+      }
+    }
   }
   busy = false; $('addBtn').disabled = false; $('progress').hidden = true;
-  toast(`${done} tersimpan` + (skipped ? `, ${skipped} sudah ada` : '') + (failed ? `, ${failed} gagal` : ''));
+  toast(`${done} tersimpan` + (skipped ? `, ${skipped} sudah ada` : '') + (failed ? `, ${failed} gagal: ${reason}` : ''));
   if (key) await render();
 }
 
